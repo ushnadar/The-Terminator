@@ -6,6 +6,8 @@ function Alerts() {
   const [selected, setSelected] = useState({});
   const [executingId, setExecutingId] = useState(null);
   const [execResults, setExecResults] = useState({});
+  const [customRequests, setCustomRequests] = useState({});
+  const [processInfo, setProcessInfo] = useState([]);
   const [activeTab, setActiveTab] = useState("all");
 
   const fetchAlerts = () => {
@@ -14,8 +16,11 @@ function Alerts() {
       .then((data) => {
         if (data.success) {
           const sorted = [...data.alerts].sort((a, b) => {
-            if (a.is_acknowledged === b.is_acknowledged) return 0;
-            return a.is_acknowledged ? 1 : -1;
+            if (a.is_acknowledged !== b.is_acknowledged) return a.is_acknowledged ? 1 : -1;
+            const nameA = (a.process_name || "").toLowerCase();
+            const nameB = (b.process_name || "").toLowerCase();
+            if (nameA !== nameB) return nameA < nameB ? -1 : 1;
+            return (a.pid || 0) - (b.pid || 0);
           });
           setAlerts(sorted);
 
@@ -36,9 +41,20 @@ function Alerts() {
       .catch((err) => { console.error(err); setLoading(false); });
   };
 
+  const fetchProcessInfo = () => {
+    fetch("http://127.0.0.1:8000/api/process-info/?n=100&sort_by=cpu")
+      .then((res) => res.json())
+      .then((data) => setProcessInfo(Array.isArray(data) ? data : []))
+      .catch((err) => console.error(err));
+  };
+
   useEffect(() => {
     fetchAlerts();
-    const interval = setInterval(fetchAlerts, 10000);
+    fetchProcessInfo();
+    const interval = setInterval(() => {
+      fetchAlerts();
+      fetchProcessInfo();
+    }, 10000);
     return () => clearInterval(interval);
   }, []);
 
@@ -51,6 +67,19 @@ function Alerts() {
   const resourceCounts = alerts.reduce((acc, alert) => {
     const r = alert.resource || "unknown";
     acc[r] = (acc[r] || 0) + 1;
+    return acc;
+  }, {});
+
+  const processCounts = alerts.reduce((acc, alert) => {
+    const key = (alert.process_name || "Unknown").toLowerCase();
+    acc[key] = (acc[key] || 0) + 1;
+    return acc;
+  }, {});
+
+  const processMap = processInfo.reduce((acc, proc) => {
+    const key = (proc.name || "unknown").toLowerCase();
+    acc[key] = acc[key] || [];
+    acc[key].push(proc);
     return acc;
   }, {});
 
@@ -127,6 +156,61 @@ function Alerts() {
         fetchAlerts();
       })
       .catch((err) => console.error(err))
+      .finally(() => setExecutingId(null));
+  };
+
+  const updateCustomRequest = (alertId, value) => {
+    setCustomRequests((prev) => ({ ...prev, [alertId]: value }));
+  };
+
+  const executeCustomRequest = (alert) => {
+    const text = (customRequests[alert.alert_id] || "").trim();
+    if (!text) return;
+
+    setExecutingId(alert.alert_id);
+    fetch("http://127.0.0.1:8000/api/terminator/execute/", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        alert_id: alert.alert_id,
+        custom_instruction: text,
+      }),
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        setExecResults((prev) => {
+          const prevResults = prev[alert.alert_id] || {};
+          const newResults = { ...prevResults };
+
+          if (data.success) {
+            const actionCount = data.actions_taken?.length ?? 0;
+            const errorCount = data.errors?.length ?? 0;
+            if (errorCount > 0) {
+              const errorMsg = data.errors
+                .map((e) => typeof e === "string" ? e : e.reason || e.message || e.error || e.detail || JSON.stringify(e))
+                .join("; ");
+              newResults.custom = { success: false, message: errorMsg };
+            } else if (actionCount > 0) {
+              newResults.custom = { success: true, message: "Executed successfully" };
+            } else {
+              newResults.custom = { success: false, message: data.message || "No actions were taken." };
+            }
+          } else {
+            newResults.custom = { success: false, message: data.error || "Execution failed" };
+          }
+
+          return { ...prev, [alert.alert_id]: newResults };
+        });
+
+        setCustomRequests((prev) => ({ ...prev, [alert.alert_id]: "" }));
+        fetchAlerts();
+      })
+      .catch((err) => {
+        setExecResults((prev) => {
+          const prevResults = prev[alert.alert_id] || {};
+          return { ...prev, [alert.alert_id]: { ...prevResults, custom: { success: false, message: err.message } } };
+        });
+      })
       .finally(() => setExecutingId(null));
   };
 
@@ -227,6 +311,7 @@ function Alerts() {
           const doneIndexes = new Set(alert.executed_recommendations || []);
           const alertExecResults = execResults[alert.alert_id] || {};
           const executableSelected = selectedIndexes.filter((i) => !doneIndexes.has(i));
+          const relatedProcesses = processMap[alert.process_name?.toLowerCase()] || [];
 
           return (
             <div
@@ -253,6 +338,7 @@ function Alerts() {
                       <h3 style={{ margin: 0, fontSize: "14px", color: "#fff" }}>{alert.process_name}</h3>
                       <p style={{ margin: 0, fontSize: "11px", color: "#555", letterSpacing: "1px" }}>
                         PID {alert.pid} · {alert.resource.toUpperCase()}
+                        {processCounts[alert.process_name?.toLowerCase()] > 1 ? ` · ${processCounts[alert.process_name?.toLowerCase()]} processes` : ""}
                       </p>
                     </div>
                   </div>
@@ -318,6 +404,28 @@ function Alerts() {
                     </div>
                   ))}
                 </div>
+
+                {relatedProcesses.length > 0 && (
+                  <div style={{
+                    marginBottom: "14px",
+                    padding: "10px 14px",
+                    borderRadius: "8px",
+                    backgroundColor: "#12151e",
+                    border: "1px solid #222",
+                  }}>
+                    <p style={{ margin: 0, fontSize: "10px", color: "#777", letterSpacing: "1.5px" }}>
+                      Related running processes
+                    </p>
+                    <div style={{ display: "grid", gap: "6px", marginTop: "8px" }}>
+                      {relatedProcesses.map((proc) => (
+                        <div key={proc.pid} style={{ display: "flex", justifyContent: "space-between", gap: "10px", fontSize: "11px", color: "#ccc" }}>
+                          <span>{proc.name} · PID {proc.pid}</span>
+                          <span>{proc.cpu}% CPU · {proc.mem}MB</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {alert.recommendations && alert.recommendations.length > 0 && (
                   <div style={{ marginBottom: "14px" }}>
@@ -414,26 +522,77 @@ function Alerts() {
                           );
                         })}
 
-                        <button
-                          onClick={() => executeSelected(alert)}
-                          disabled={executableSelected.length === 0 || isExecuting}
-                          style={{
-                            marginTop: "8px",
-                            padding: "7px 18px",
-                            borderRadius: "6px",
-                            border: "none",
-                            backgroundColor: executableSelected.length === 0 ? "#1a1a1a" : "#ff4d6d",
-                            color: executableSelected.length === 0 ? "#333" : "#fff",
-                            fontSize: "11px",
-                            fontWeight: "700",
-                            letterSpacing: "1px",
-                            cursor: executableSelected.length === 0 ? "not-allowed" : "pointer",
-                            transition: "all 0.15s ease",
-                            opacity: isExecuting ? 0.6 : 1,
-                          }}
-                        >
-                          {isExecuting ? "EXECUTING..." : `EXECUTE (${executableSelected.length})`}
-                        </button>
+                        <div style={{ display: "grid", gap: "8px", marginTop: "12px" }}>
+                          <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+                            <input
+                              value={customRequests[alert.alert_id] || ""}
+                              onChange={(e) => updateCustomRequest(alert.alert_id, e.target.value)}
+                              placeholder="Type a custom request, e.g. kill this process"
+                              style={{
+                                flex: 1,
+                                minWidth: "180px",
+                                padding: "10px 12px",
+                                borderRadius: "6px",
+                                border: "1px solid #333",
+                                backgroundColor: "#0f1118",
+                                color: "#fff",
+                                fontSize: "11px",
+                              }}
+                            />
+                            <button
+                              onClick={() => executeCustomRequest(alert)}
+                              disabled={!customRequests[alert.alert_id]?.trim() || isExecuting}
+                              style={{
+                                padding: "7px 18px",
+                                borderRadius: "6px",
+                                border: "none",
+                                backgroundColor: !customRequests[alert.alert_id]?.trim() || isExecuting ? "#1a1a1a" : "#3e8cff",
+                                color: !customRequests[alert.alert_id]?.trim() || isExecuting ? "#333" : "#fff",
+                                fontSize: "11px",
+                                fontWeight: "700",
+                                letterSpacing: "1px",
+                                cursor: !customRequests[alert.alert_id]?.trim() || isExecuting ? "not-allowed" : "pointer",
+                                transition: "all 0.15s ease",
+                                opacity: isExecuting ? 0.6 : 1,
+                              }}
+                            >
+                              {isExecuting ? "EXECUTING..." : "RUN CUSTOM REQUEST"}
+                            </button>
+                          </div>
+
+                          {alertExecResults.custom && (
+                            <div style={{
+                              padding: "10px 12px",
+                              borderRadius: "6px",
+                              backgroundColor: alertExecResults.custom.success ? "#0a2a14" : "#2a0a0a",
+                              border: `1px solid ${alertExecResults.custom.success ? "#4cff9133" : "#ff4d6d33"}`,
+                              color: alertExecResults.custom.success ? "#4cff91" : "#ff8fa3",
+                              fontSize: "11px",
+                            }}>
+                              {alertExecResults.custom.message}
+                            </div>
+                          )}
+
+                          <button
+                            onClick={() => executeSelected(alert)}
+                            disabled={executableSelected.length === 0 || isExecuting}
+                            style={{
+                              padding: "7px 18px",
+                              borderRadius: "6px",
+                              border: "none",
+                              backgroundColor: executableSelected.length === 0 ? "#1a1a1a" : "#ff4d6d",
+                              color: executableSelected.length === 0 ? "#333" : "#fff",
+                              fontSize: "11px",
+                              fontWeight: "700",
+                              letterSpacing: "1px",
+                              cursor: executableSelected.length === 0 ? "not-allowed" : "pointer",
+                              transition: "all 0.15s ease",
+                              opacity: isExecuting ? 0.6 : 1,
+                            }}
+                          >
+                            {isExecuting ? "EXECUTING..." : `EXECUTE (${executableSelected.length})`}
+                          </button>
+                        </div>
                       </>
                     )}
                   </div>

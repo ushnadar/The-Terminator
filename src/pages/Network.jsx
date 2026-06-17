@@ -22,7 +22,15 @@ function Network() {
     try {
       const response = await fetch("http://127.0.0.1:8000/api/network-info/");
       const data = await response.json();
-      setNetworkData(data);
+
+      // Sum across all active interfaces
+      let totalDown = 0, totalUp = 0;
+      for (const iface of Object.values(data)) {
+        totalDown += iface.download_MBps || 0;
+        totalUp += iface.upload_MBps || 0;
+      }
+
+      setNetworkData({ download_MBps: totalDown, upload_MBps: totalUp });
       setNetworkError(null);
     } catch (err) {
       console.error("Error fetching network:", err);

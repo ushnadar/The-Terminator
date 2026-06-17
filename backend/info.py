@@ -116,26 +116,25 @@ class global_storage_info(APIView,global_info):
 
 class global_network_info(APIView,global_info):
     def get_info(self):
-
-        # Interface link speeds
-        speeds_list = {
-            name: stats.speed
-            for name, stats in psutil.net_if_stats().items()
-        }
-
-        # Measure real-time bandwidth
-        old = psutil.net_io_counters()
+        old = psutil.net_io_counters(pernic=True)
         time.sleep(1)
-        new = psutil.net_io_counters()
+        new = psutil.net_io_counters(pernic=True)
 
-        download_speed = (new.bytes_recv - old.bytes_recv) / (1024**2)
-        upload_speed = (new.bytes_sent - old.bytes_sent) / (1024**2)
+        results = {}
+        for iface in old:
+            if iface == 'lo':
+                continue
+            if iface not in new:
+                continue
+            sent = (new[iface].bytes_sent - old[iface].bytes_sent) / (1024**2)
+            recv = (new[iface].bytes_recv - old[iface].bytes_recv) / (1024**2)
+            if sent > 0 or recv > 0:
+                results[iface] = {
+                    "download_MBps": round(recv, 2),
+                    "upload_MBps": round(sent, 2),
+                }
 
-        return {
-            # "connections": speeds_list,
-            "download_MBps": round(download_speed, 2),
-            "upload_MBps": round(upload_speed, 2)
-        }
+        return results
     
     def get(self,request):
         info= self.get_info()

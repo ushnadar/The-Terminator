@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('backend', '0009_settings_analysis_delay'),
+         ('backend', '0008_remove_history_resource_value'),
     ]
 
     operations = [
