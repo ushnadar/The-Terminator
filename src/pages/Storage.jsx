@@ -1,124 +1,119 @@
 import { useEffect, useState } from "react";
 
-function Storage() {
-  const [storageData, setStorageData] = useState(null);
-  const [monitoredFolder, setMonitoredFolder] = useState("");
+function Memory() {
+  const [memoryData, setMemoryData] = useState(null);
+  const [processData, setProcessData] = useState([]);
+  const [error, setError] = useState(null);
 
   useEffect(() => {
-    fetchStorage();
-    fetchMonitoredFolder();
+    fetchMemory();
+    fetchProcesses();
 
     const interval = setInterval(() => {
-      fetchStorage();
-      fetchMonitoredFolder();
-    }, 5000);
+      fetchMemory();
+      fetchProcesses();
+    }, 2000);
 
     return () => clearInterval(interval);
   }, []);
 
-  const fetchStorage = async () => {
+  const fetchMemory = async () => {
     try {
-      const response = await fetch("http://127.0.0.1:8000/api/storage-info/");
+      const response = await fetch("http://127.0.0.1:8000/api/memory-info/");
       const data = await response.json();
-      setStorageData(data.partitions);
-    } catch (error) {
-      console.error("Error fetching storage:", error);
+      setMemoryData(data);
+    } catch (err) {
+      console.error("Error fetching memory:", err);
+      setError("Failed to load memory info");
     }
   };
 
-  const fetchMonitoredFolder = async () => {
+  const fetchProcesses = async () => {
     try {
-      const response = await fetch("http://127.0.0.1:8000/api/settings/");
+      const response = await fetch("http://127.0.0.1:8000/api/process-info/?sort_by=mem&n=10");
       const data = await response.json();
-      // API returns "folder-path" key per SettingsAPI.py
-      setMonitoredFolder(data["folder-path"] || data.folder || "");
-    } catch (error) {
-      console.error("Error fetching settings:", error);
+      setProcessData(data);
+    } catch (err) {
+      console.error("Error fetching processes:", err);
+      setError("Failed to load process memory info");
     }
   };
 
-  const getBarClass = (perc) => {
-    if (perc >= 90) return "proc-bar-fill proc-bar-fill--critical";
-    if (perc >= 70) return "proc-bar-fill proc-bar-fill--warn";
-    return "proc-bar-fill";
+  const getMemBarWidth = (memMB) => {
+    if (!processData.length) return 0;
+    const max = parseFloat(processData[0].mem) || 1;
+    const val = parseFloat(memMB) || 0;
+    return Math.min((val / max) * 100, 100);
   };
 
   return (
     <div>
-      <h1>Storage Monitoring</h1>
+      <h1>Memory Monitoring</h1>
 
-      {storageData ? (
-        Object.entries(storageData).map(([drive, info]) => (
-          <div className="card" key={drive} style={{ marginBottom: "16px" }}>
-            <h3>Drive: {drive}</h3>
-            <table className="proc-table">
-              <thead>
-                <tr>
-                  <th>Total</th>
-                  <th>Used</th>
-                  <th>Available</th>
-                  <th>Usage</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td>{info.total} GB</td>
-                  <td>{info.used} GB</td>
-                  <td>{info.available} GB</td>
+      {error && <p style={{ color: "red" }}>{error}</p>}
+
+      <div className="card">
+        <h3>Total RAM</h3>
+        <p>{memoryData ? memoryData.total + " GB" : "Loading..."}</p>
+      </div>
+
+      <div className="card" style={{ marginTop: "16px" }}>
+        <h3>Used Memory</h3>
+        <p>
+          {memoryData
+            ? `${memoryData.used} GB (${memoryData["used-perc"]}%)`
+            : "Loading..."}
+        </p>
+      </div>
+
+      <div className="card" style={{ marginTop: "16px" }}>
+        <h3>Available Memory</h3>
+        <p>{memoryData ? memoryData.available + " GB" : "Loading..."}</p>
+      </div>
+
+      <div className="card" style={{ marginTop: "24px", padding: "30px" }}>
+        <h3 style={{ marginBottom: "24px" }}>Per Process Usage</h3>
+
+        {processData.length > 0 ? (
+          <table className="proc-table">
+            <thead>
+              <tr>
+                <th>Process</th>
+                <th>PID</th>
+                <th>Memory</th>
+              </tr>
+            </thead>
+            <tbody>
+              {processData.map((proc) => (
+                <tr key={proc.pid}>
+                  <td>
+                    <span className="proc-dot proc-dot--running" />
+                    {proc.name}
+                  </td>
+                  <td>{proc.pid}</td>
                   <td className="col-metric">
                     <div className="proc-metric">
-                      <span className="proc-metric__value">{info["used-perc"]}%</span>
+                      <span className="proc-metric__value" style={{ minWidth: "72px" }}>
+                        {proc.mem} MB
+                      </span>
                       <div className="proc-bar-track">
                         <div
-                          className={getBarClass(info["used-perc"])}
-                          style={{ width: `${info["used-perc"]}%` }}
+                          className="proc-bar-fill"
+                          style={{ width: `${getMemBarWidth(proc.mem)}%` }}
                         />
                       </div>
                     </div>
                   </td>
                 </tr>
-              </tbody>
-            </table>
-          </div>
-        ))
-      ) : (
-        <p style={{ color: "#888", letterSpacing: "2px" }}>Loading storage data...</p>
-      )}
-
-      {/* Folder Monitoring Status */}
-      <div className="card" style={{ marginTop: "24px", padding: "30px" }}>
-        <h3 style={{ marginBottom: "24px" }}>Folder Monitoring</h3>
-
-        {monitoredFolder ? (
-          <table className="proc-table">
-            <thead>
-              <tr>
-                <th>Status</th>
-                <th>Folder</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>
-                  <span className="proc-dot proc-dot--running" />
-                  Active
-                </td>
-                <td style={{ color: "#ffffff", letterSpacing: "0.5px" }}>
-                  {monitoredFolder}
-                </td>
-              </tr>
+              ))}
             </tbody>
           </table>
         ) : (
-          <div className="folder-empty-state">
-            <span className="folder-empty-icon"></span>
-            <p className="folder-empty-text">No folders being monitored</p>
-            <p className="folder-empty-sub">Go to Settings to select a folder to watch</p>
-          </div>
+          <p style={{ color: "#888", letterSpacing: "2px" }}>Loading processes...</p>
         )}
       </div>
     </div>
   );
 }
 
-export default Storage;
+export default Memory;

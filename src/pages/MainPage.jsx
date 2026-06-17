@@ -26,7 +26,14 @@ function MainPage() {
 
       fetch("http://127.0.0.1:8000/api/network-info/")
         .then(res => res.json())
-        .then(data => setNetwork(data))
+        .then(data => {
+          let totalDown = 0, totalUp = 0;
+          for (const iface of Object.values(data)) {
+            totalDown += iface.download_MBps || 0;
+            totalUp += iface.upload_MBps || 0;
+          }
+          setNetwork({ download_MBps: totalDown, upload_MBps: totalUp });
+        })
         .catch(err => console.log(err));
 
       fetch("http://127.0.0.1:8000/api/battery-info/")
@@ -35,12 +42,8 @@ function MainPage() {
         .catch(err => console.log(err));
     };
 
-    // initial fetch
     fetchData();
-
-    // interval added
     const interval = setInterval(fetchData, 2000);
-
     return () => clearInterval(interval);
   }, []);
 
@@ -82,7 +85,7 @@ function MainPage() {
           <h3>Network</h3>
           <p>
             Speed: {
-              network?.download_MBps !== undefined && network?.upload_MBps !== undefined
+              network
                 ? (network.download_MBps + network.upload_MBps).toFixed(2) + " MB/s"
                 : "--"
             }

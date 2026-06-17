@@ -185,10 +185,14 @@ class DiskMonitor(ResourceMonitor):
 class NetworkMonitor(ResourceMonitor):
     async def snapshot(self) -> dict:
         raw = _network_info.get_info()
+        
+        total_down = sum(iface.get("download_MBps", 0) for iface in raw.values())
+        total_up = sum(iface.get("upload_MBps", 0) for iface in raw.values())
+        
         return {
-            "download_MBps": raw["download_MBps"],
-            "upload_MBps": raw["upload_MBps"],
-            "bytes_recv_mb": raw["download_MBps"],
+            "download_MBps": total_down,
+            "upload_MBps": total_up,
+            "bytes_recv_mb": total_down,
             "connections": len(psutil.net_connections()),
         }
 
@@ -657,30 +661,59 @@ class TerminatorAnalysisView(APIView):
 class TerminatorExecuteView(APIView):
     """
     POST /api/terminator/execute/
-    Body: {"alert_id": 123, "recommendation_index": 0}
+    Body: {"alert_id": 123, "recommendation_index": 0} OR {"alert_id": 123, "custom_instruction": "kill this process"}
     """
+
+    def _instruction_to_recommendation(self, alert, instruction: str):
+        text = (instruction or "").strip()
+        text_lower = text.lower()
+        if not text or alert.pid is None or alert.pid == 0:
+            return None
+
+        if any(term in text_lower for term in ["kill", "terminate", "stop", "end", "close", "force quit", "quit"]):
+            return {
+                "priority": 0,
+                "title": f"Custom action",
+                "description": text,
+                "process_name": alert.process_name,
+                "process_pid": alert.pid,
+                "action": "kill_process",
+                "resource": alert.resource,
+            }
+
+        return None
 
     def post(self, request):
         try:
             alert_id = request.data.get("alert_id")
             rec_index = request.data.get("recommendation_index")
+            custom_instruction = request.data.get("custom_instruction")
 
             if alert_id is None:
                 return Response({"error": "alert_id is required"}, status=400)
-            if rec_index is None:
-                return Response({"error": "recommendation_index is required"}, status=400)
 
             alert = Alerts.objects.get(alert_id=alert_id)
-            recommendations = alert.recommendations
+            selected_rec = None
+            recommendations = []
 
-            if rec_index not in alert.executed_recommendations:
-                alert.executed_recommendations.append(rec_index)
-                alert.save(update_fields=["executed_recommendations"])
+            if custom_instruction:
+                selected_rec = self._instruction_to_recommendation(alert, custom_instruction)
+                if selected_rec is None:
+                    return Response({"error": "Unable to map custom instruction to an executable action. Try a kill/terminate request."}, status=400)
+                recommendations = [selected_rec]
+            else:
+                if rec_index is None:
+                    return Response({"error": "recommendation_index is required"}, status=400)
 
-            if rec_index >= len(recommendations) or rec_index < 0:
-                return Response({"error": f"Invalid index, alert has {len(recommendations)} recommendations"}, status=400)
-            
-            selected_rec = recommendations[rec_index]
+                recommendations = alert.recommendations
+
+                if rec_index >= len(recommendations) or rec_index < 0:
+                    return Response({"error": f"Invalid index, alert has {len(recommendations)} recommendations"}, status=400)
+
+                selected_rec = recommendations[rec_index]
+                if rec_index not in alert.executed_recommendations:
+                    alert.executed_recommendations.append(rec_index)
+                    alert.save(update_fields=["executed_recommendations"])
 
             state = {
                 "recommendations": [selected_rec],
